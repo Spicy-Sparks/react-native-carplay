@@ -7,7 +7,7 @@ root=Path(__file__).resolve().parents[2]
 s=(Path(sys.argv[1]) if len(sys.argv)>1 else root/'ios/RNCarPlay.m').read_text()
 def method(start):
  return extract_method(s, start)
-source=(Path(__file__).with_name('Harness.m')).read_text().replace('/* ACTUAL_METHODS */','\n'.join(method(x) for x in ['RCT_EXPORT_METHOD(pushTemplate:', '- (void)updateItemImageWithURL:', '- (void)updateListRowItemImageWithURL:', 'RCT_EXPORT_METHOD(reactToUpdatedSearchText:', '- (NSNumber *)listItemIndex:']))
+source=(Path(__file__).with_name('Harness.m')).read_text().replace('/* ACTUAL_METHODS */','\n'.join(method(x) for x in ['- (NSUInteger)levelsToKeep:', 'RCT_EXPORT_METHOD(pushTemplate:', '- (void)updateItemImageWithURL:', '- (void)updateListRowItemImageWithURL:', 'RCT_EXPORT_METHOD(reactToUpdatedSearchText:', '- (NSNumber *)listItemIndex:']))
 with tempfile.TemporaryDirectory(prefix='rncp-native-') as temp:
  p=Path(temp);(p/'test.m').write_text(source)
  subprocess.run(['xcrun','clang','-fobjc-arc','-fblocks','-framework','Foundation',str(p/'test.m'),'-o',str(p/'test')],check=True)
