@@ -23,7 +23,8 @@ against Foundation test doubles. The controller enforces the five-level audio
 hierarchy and supports delayed/failing completions; the image loader completes on
 a background queue and the items reject UI mutations off the main thread.
 
-Coverage: deep navigation, rapid taps, pop failure, disconnect/reconnect while a
+Coverage: deep navigation, the Now Playing button that CarPlay itself shows (it adds
+a level without asking, so ours stop at four until it is open), rapid taps, pop failure, disconnect/reconnect while a
 pop is pending, cover loading and row image loading, a template class CarPlay
 refuses to push (it raises NSInvalidArgumentException), search results arriving
 in either argument order, and a selected row without its index. The unpatched

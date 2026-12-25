@@ -9,6 +9,8 @@
 @implementation CPTemplate @end
 @interface CPSearchTemplate : CPTemplate @end
 @implementation CPSearchTemplate @end
+@interface CPNowPlayingTemplate : CPTemplate @end
+@implementation CPNowPlayingTemplate @end
 @interface CPInterfaceController : NSObject
 @property NSMutableArray *templates;
 @property BOOL delayed, failPop;
@@ -16,7 +18,8 @@
 @property(copy) void (^pending)(void);
 @property NSUInteger maximumObserved;
 - (void)pushTemplate:(CPTemplate*)item animated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion;
-- (void)popTemplateAnimated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion;
+- (void)popToTemplate:(CPTemplate*)item animated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion;
+- (void)tapNowPlayingButton:(CPTemplate*)nowPlaying;
 @end
 @implementation CPInterfaceController
 - (void)pushTemplate:(CPTemplate*)item animated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion {
@@ -27,9 +30,20 @@
  self.maximumObserved=MAX(self.maximumObserved,self.templates.count);
  if (self.delayed) self.pending=^{ completion(YES,nil); }; else completion(YES,nil);
 }
-- (void)popTemplateAnimated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion {
- void(^work)(void)=^{ if (!self.failPop) [self.templates removeLastObject]; completion(!self.failPop,nil); };
+- (void)popToTemplate:(CPTemplate*)item animated:(BOOL)animated completion:(void(^)(BOOL,NSError*))completion {
+ // CarPlay looks the template up when the request arrives, and answers with an error when it has gone.
+ void(^work)(void)=^{
+  if (![self.templates containsObject:item]) { completion(NO,[NSError errorWithDomain:@"CPErrorDomain" code:1 userInfo:nil]); return; }
+  if (!self.failPop) while (self.templates.lastObject!=item) [self.templates removeLastObject];
+  completion(!self.failPop,nil);
+ };
  if (self.delayed) self.pending=work; else work();
+}
+// The button CarPlay itself shows in the navigation bar while audio plays: it goes
+// back to the shared template when that is open and otherwise adds a level, unasked.
+- (void)tapNowPlayingButton:(CPTemplate*)nowPlaying {
+ if ([self.templates containsObject:nowPlaying]) { while (self.templates.lastObject!=nowPlaying) [self.templates removeLastObject]; return; }
+ CHECK(self.templates.count < 5); [self.templates addObject:nowPlaying];
 }
 @end
 @interface RNCPStore : NSObject
@@ -88,12 +102,12 @@ int main(void) { @autoreleasepool {
  controller.templates=[NSMutableArray arrayWithObject:[CPTemplate new]];
  RNCarPlay *cp=[RNCarPlay new];
  for (int i=0;i<30;i++) {NSString *key=[NSString stringWithFormat:@"%d",i];store.items[key]=[CPTemplate new];[cp pushTemplate:key animated:NO];}
- CHECK(controller.templates.count==5); CHECK(controller.maximumObserved==5);
+ CHECK(controller.templates.count==4); CHECK(controller.maximumObserved==4);
  CHECK(controller.templates.lastObject==store.items[@"29"]);
  for (int i=30;i<34;i++) store.items[[NSString stringWithFormat:@"%d",i]]=[CPTemplate new];
  controller.delayed=YES;
  [cp pushTemplate:@"30" animated:NO]; // pop in flight
- [cp pushTemplate:@"31" animated:NO]; CHECK(controller.templates.count==5);
+ [cp pushTemplate:@"31" animated:NO]; CHECK(controller.templates.count==4);
  void(^pending)(void)=controller.pending;controller.pending=nil;pending();
  CHECK(controller.templates.lastObject==store.items[@"30"]);
  pending=controller.pending;controller.pending=nil;pending();
@@ -106,6 +120,43 @@ int main(void) { @autoreleasepool {
  CHECK(controller.templates.lastObject!=store.items[@"31"]);
  store.connected=YES;controller.delayed=NO;
  [cp pushTemplate:@"32" animated:NO]; CHECK(controller.templates.lastObject==store.items[@"32"]);
+ // At any depth the driver can open Now Playing from the navigation bar.
+ CPTemplate *nowPlaying=store.items[@"now-playing"]=[CPNowPlayingTemplate new];
+ for (int depth=1;depth<8;depth++) {
+  controller.templates=[NSMutableArray arrayWithObject:[CPTemplate new]];
+  for (int i=0;i<depth;i++) {NSString *key=[NSString stringWithFormat:@"%d",i];[cp pushTemplate:key animated:NO];}
+  CHECK(controller.templates.lastObject==store.items[([NSString stringWithFormat:@"%d",depth-1])]);
+  [controller tapNowPlayingButton:nowPlaying]; CHECK(controller.templates.lastObject==nowPlaying); CHECK(controller.templates.count<=5);
+  // From there the queue, then its Now Playing button, then an album and its button.
+  [cp pushTemplate:@"20" animated:NO]; CHECK(controller.templates.lastObject==store.items[@"20"]);
+  [controller tapNowPlayingButton:nowPlaying]; CHECK(controller.templates.lastObject==nowPlaying);
+  for (int i=21;i<27;i++) [cp pushTemplate:[NSString stringWithFormat:@"%d",i] animated:NO];
+  CHECK(controller.templates.lastObject==store.items[@"26"]); CHECK(controller.templates.count<=5);
+  [controller tapNowPlayingButton:nowPlaying]; CHECK(controller.templates.lastObject==nowPlaying);
+ }
+ // The queue opened from Now Playing at the fifth level: both the level below and
+ // Now Playing make room, so that its button still has a level to come back on.
+ controller.templates=[NSMutableArray arrayWithObject:[CPTemplate new]];
+ for (int i=0;i<3;i++) [cp pushTemplate:[NSString stringWithFormat:@"%d",i] animated:NO];
+ NSArray *kept=[controller.templates subarrayWithRange:NSMakeRange(0,3)];
+ [controller tapNowPlayingButton:nowPlaying]; CHECK(controller.templates.count==5);
+ [cp pushTemplate:@"20" animated:NO]; CHECK(([controller.templates isEqual:[kept arrayByAddingObject:store.items[@"20"]]]));
+ // The driver uses that button, or Back, while we are still making room.
+ controller.delayed=YES; [cp pushTemplate:@"21" animated:NO]; [controller tapNowPlayingButton:nowPlaying];
+ pending=controller.pending;controller.pending=nil;pending(); pending=controller.pending;controller.pending=nil;pending();
+ CHECK(controller.templates.count==4); CHECK(controller.templates.lastObject==store.items[@"21"]); CHECK(!cp->_templatePushInFlight);
+ [cp pushTemplate:@"22" animated:NO]; controller.templates=[NSMutableArray arrayWithObject:kept[0]];
+ pending=controller.pending;controller.pending=nil;pending();
+ CHECK(controller.templates.count==1); CHECK(!cp->_templatePushInFlight); controller.delayed=NO;
+ // Now Playing opened by the app takes the free level and removes nothing.
+ controller.templates=[NSMutableArray arrayWithObject:[CPTemplate new]];
+ for (int i=0;i<3;i++) [cp pushTemplate:[NSString stringWithFormat:@"%d",i] animated:NO];
+ NSArray *under=[controller.templates copy];
+ [cp pushTemplate:@"now-playing" animated:NO]; CHECK(controller.templates.count==5); CHECK([[controller.templates subarrayWithRange:NSMakeRange(0,4)] isEqual:under]);
+ // Low in the stack it already has its level, so ours may use all five.
+ controller.templates=[NSMutableArray arrayWithObjects:[CPTemplate new],nowPlaying,nil];
+ for (int i=0;i<3;i++) [cp pushTemplate:[NSString stringWithFormat:@"%d",i] animated:NO];
+ CHECK(controller.templates.count==5); CHECK(controller.templates[1]==nowPlaying); CHECK(controller.templates.lastObject==store.items[@"2"]);
  CPListItem *item=[CPListItem new];CPListImageRowItem *row=[CPListImageRowItem new];row.gridImages=@[[UIImage new]];
  UIImage *old=row.gridImages[0];
  [cp updateItemImageWithURL:item imgUrl:@"https://example.test/cover" placeholderImage:nil];
@@ -132,6 +183,6 @@ int main(void) { @autoreleasepool {
  bare.userInfo=@"not a dictionary"; CHECK([cp listItemIndex:bare]==nil);
  bare.userInfo=@{@"index":@"3"}; CHECK([cp listItemIndex:bare]==nil);
  bare.userInfo=@{@"index":@3}; CHECK([[cp listItemIndex:bare] isEqual:@3]);
- NSLog(@"PASS: 30 navigation levels, rapid taps, failed pop, disconnect/reconnect, background cover and row-image completion, rejected template class, search results in either order, row without index");
+ NSLog(@"PASS: 30 navigation levels, the system Now Playing button at every depth, rapid taps, failed pop, disconnect/reconnect, background cover and row-image completion, rejected template class, search results in either order, row without index");
  return 0;
 }}

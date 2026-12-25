@@ -856,16 +856,34 @@ RCT_EXPORT_METHOD(setRootTemplate:(NSString *)templateId animated:(BOOL)animated
     }
 }
 
+// How many levels, counted from the root, may stay open under `pushed`.
+//
+// CarPlay terminates an audio app as soon as a sixth level is shown, and it also
+// counts a level it opens by itself: the Now Playing button in the navigation bar
+// pushes the shared Now Playing template without asking us. Until that template is
+// on the stack the fifth level therefore belongs to it, and ours stop at four.
+- (NSUInteger)levelsToKeep:(NSArray<CPTemplate *> *)templates underTemplate:(CPTemplate *)pushed {
+    Class nowPlaying = [CPNowPlayingTemplate class];
+    for (NSUInteger keep = templates.count; keep > 1; keep--) {
+        BOOL showsNowPlaying = [pushed isKindOfClass:nowPlaying];
+        for (NSUInteger i = 0; i < keep && !showsNowPlaying; i++) {
+            showsNowPlaying = [templates[i] isKindOfClass:nowPlaying];
+        }
+        if (keep < (showsNowPlaying ? 5 : 4)) return keep;
+    }
+    return MIN(templates.count, (NSUInteger)1);
+}
+
 RCT_EXPORT_METHOD(pushTemplate:(NSString *)templateId animated:(BOOL)animated) {
     RNCPStore *store = [RNCPStore sharedManager];
     CPInterfaceController *controller = store.interfaceController;
     CPTemplate *template = [store findTemplateById:templateId];
     if (!template || !controller || ![store isConnected]) return;
-    if (_templatePushInFlight || [controller.templates containsObject:template]) return;
+    NSArray<CPTemplate *> *templates = controller.templates;
+    if (_templatePushInFlight || [templates containsObject:template]) return;
 
-    // Audio apps may have at most five levels, including the root. A completion
-    // handler alone does not prevent clientExceededHierarchyDepthLimit from
-    // terminating the process. Make room before pushing, and serialize rapid taps.
+    // A completion handler alone does not prevent clientExceededHierarchyDepthLimit
+    // from terminating the process. Make room before pushing, and serialize rapid taps.
     _templatePushInFlight = YES;
     NSUInteger generation = _navigationGeneration;
     void (^push)(void) = ^{
@@ -874,7 +892,8 @@ RCT_EXPORT_METHOD(pushTemplate:(NSString *)templateId animated:(BOOL)animated) {
             self->_templatePushInFlight = NO;
             return;
         }
-        if (controller.templates.count >= 5) {
+        NSArray<CPTemplate *> *current = controller.templates;
+        if ([self levelsToKeep:current underTemplate:template] < current.count) {
             self->_templatePushInFlight = NO;
             RCTLogWarn(@"CarPlay navigation still at maximum depth after pop");
             return;
@@ -895,8 +914,11 @@ RCT_EXPORT_METHOD(pushTemplate:(NSString *)templateId animated:(BOOL)animated) {
             RCTLogWarn(@"CarPlay rejected template %@ (%@): %@", templateId, exception.name, exception.reason);
         }
     };
-    if (controller.templates.count >= 5) {
-        [controller popTemplateAnimated:NO completion:^(BOOL done, NSError *error) {
+    NSUInteger keep = [self levelsToKeep:templates underTemplate:template];
+    if (keep < templates.count) {
+        // The driver may close that level with Back in the meantime: the pop then
+        // completes with an error and the push is dropped.
+        [controller popToTemplate:templates[keep - 1] animated:NO completion:^(BOOL done, NSError *error) {
             if (generation != self->_navigationGeneration) return;
             if (!done || error) {
                 self->_templatePushInFlight = NO;
